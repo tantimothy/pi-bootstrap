@@ -472,6 +472,7 @@ stamp_upgrade_state() {
 # ---------------------------------------------------------------------------------------
 MEDIA_TOOLS_PATCH_VERSION=3
 MNEMON_PATCH_VERSION=2
+GIT_LFS_PATCH_VERSION=1
 
 # Deletes a marked block (any version) for one patch id, in place. awk rather
 # than sed -i, which is not portable between GNU and BSD/macOS. $3 is the
@@ -1094,6 +1095,73 @@ MEDIA_TOOLS_DOCKER_BLOCK
     # container/Dockerfile changed on disk — inert until the agent-sandbox
     # image is rebuilt from it. CLEAN always rebuilds; FAST only does when
     # this flag says a patch actually wrote something.
+    AGENT_IMAGE_NEEDS_REBUILD=true
+}
+
+# ---------------------------------------------------------------------------------------
+# git-lfs patch — gives the agent sandbox `git lfs`, so a clone/pull of a repo
+# that uses Large File Storage fetches the real files instead of leaving
+# ~130-byte pointer stubs. Same marker/version mechanism and the same
+# '# ---- Bun runtime' anchor as apply_media_tools_patch() above. Applied on
+# both NANOCLAW_SETUP profiles (a general capability, not a mnemon feature).
+# What it changes and how to repair it: templates/patch-details/git-lfs.md
+# ---------------------------------------------------------------------------------------
+apply_git_lfs_patch() {
+    local dockerfile="${INSTALL_PATH}/container/Dockerfile"
+
+    GIT_LFS_PATCH_LOG=""
+    _git_lfs_log() { GIT_LFS_PATCH_LOG="${GIT_LFS_PATCH_LOG}- ${1}
+"; }
+
+    if [ ! -f "$dockerfile" ]; then
+        echo "⚠️  Couldn't find container/Dockerfile under $INSTALL_PATH — skipping the git-lfs patch." >&2
+        _git_lfs_log "**SKIPPED (whole patch)** — container/Dockerfile missing."
+        return 1
+    fi
+
+    local state
+    state=$(_patch_block_state "$dockerfile" git-lfs "$GIT_LFS_PATCH_VERSION" 'pi-bootstrap-git-lfs-signature')
+    case "$state" in
+        current)
+            echo "✅ git-lfs already patched into container/Dockerfile (v${GIT_LFS_PATCH_VERSION}, current)."
+            _git_lfs_log "container/Dockerfile: already patched, current (v${GIT_LFS_PATCH_VERSION})"
+            return 0
+            ;;
+        stale-marked)
+            echo "♻️  container/Dockerfile has an OLDER git-lfs patch block — replacing it with v${GIT_LFS_PATCH_VERSION}..."
+            _strip_patch_block "$dockerfile" git-lfs
+            _git_lfs_log "container/Dockerfile: **UPDATED** — older block replaced with v${GIT_LFS_PATCH_VERSION}."
+            ;;
+    esac
+
+    local anchor
+    anchor=$(grep -n '^# ---- Bun runtime' "$dockerfile" | head -1 | cut -d: -f1)
+    if [ -z "$anchor" ]; then
+        echo "❌ Couldn't find the '# ---- Bun runtime' anchor in container/Dockerfile — skipping the git-lfs patch." >&2
+        _git_lfs_log "container/Dockerfile: **SKIPPED** — '# ---- Bun runtime' anchor not found."
+        return 1
+    fi
+    local tmp; tmp=$(mktemp)
+    {
+        head -n "$((anchor - 1))" "$dockerfile"
+        cat <<GIT_LFS_MARKER_BEGIN
+# >>> pi-bootstrap:git-lfs v${GIT_LFS_PATCH_VERSION} >>>
+GIT_LFS_MARKER_BEGIN
+        cat <<'GIT_LFS_DOCKER_BLOCK'
+# ---- git-lfs — so `git clone`/`pull` in the agent sandbox fetches real LFS
+# content, not pointer stubs. `--system` writes the filter config to
+# /etc/gitconfig, so it applies to whichever user the container runs as.
+# Credentials come from ~/.netrc (see the README), not from this image.
+RUN apt-get update && apt-get install -y --no-install-recommends git-lfs \
+    && git lfs install --system \
+    && rm -rf /var/lib/apt/lists/*
+# <<< pi-bootstrap:git-lfs <<<
+
+GIT_LFS_DOCKER_BLOCK
+        tail -n "+${anchor}" "$dockerfile"
+    } > "$tmp"
+    mv "$tmp" "$dockerfile"
+    _git_lfs_log "container/Dockerfile: patched (git-lfs v${GIT_LFS_PATCH_VERSION} added)"
     AGENT_IMAGE_NEEDS_REBUILD=true
 }
 
@@ -2465,6 +2533,9 @@ write_patches_manifest() {
         media_tools_status="- Not applied — NANOCLAW_SETUP=plain (media-tools/whisper patch only applies to the mnemon profile; switch profiles via a CLEAN deploy to change this)
 "
     fi
+    local git_lfs_status="${GIT_LFS_PATCH_LOG:-- (no status recorded — apply_git_lfs_patch may not have run)
+}"
+    local git_lfs_detail; git_lfs_detail="$(_patch_detail git-lfs)"
     local ollama_status="${OLLAMA_PATCH_LOG:-- (no status recorded — apply_ollama_tool_patch may not have run)
 }"
     local browser_status="${BROWSER_PATCH_LOG:-- (no status recorded — apply_browser_patch may not have run)
@@ -3064,6 +3135,7 @@ fi
 # Applied regardless of NANOCLAW_SETUP — the Ollama MCP tool is a general
 # per-agent-group capability, not specific to the mnemon profile (see
 # .env.example's OLLAMA_ADMIN_TOOLS comment).
+apply_git_lfs_patch || true
 apply_ollama_tool_patch || true
 # Opt-in (BROWSER_CDP_URL); also strips its own blocks when that is unset.
 apply_browser_patch || true

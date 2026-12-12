@@ -54,6 +54,7 @@ COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec
 # build-from-source needed unlike whisper.cpp.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
+        git-lfs \
         procps \
         curl \
         ca-certificates \
@@ -63,6 +64,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tesseract-ocr \
         poppler-utils \
         tmux \
+    && git lfs install --system \
     && rm -rf /var/lib/apt/lists/* \
     && corepack enable \
     && corepack prepare pnpm@latest --activate
