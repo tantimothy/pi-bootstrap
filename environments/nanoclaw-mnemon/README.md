@@ -308,6 +308,10 @@ No dedicated skill does this for you, but there's nothing stopping you from aski
 
 ---
 
+## 📦 Git LFS
+
+Both the orchestrator image and the agent sandbox image have `git-lfs` installed with `git lfs install --system`, so cloning or pulling an LFS-backed repo fetches real files rather than pointer stubs. The agent sandbox part is `apply_git_lfs_patch()` in `run.sh` (same versioned-marker splice as the media-tools patch, both `NANOCLAW_SETUP` profiles); it is reapplied after every `CLEAN` and triggers an agent-image rebuild when it changes. LFS authenticates with the same credentials git uses, so the `~/.netrc` kept in `data/v2-sessions/<ag-id>/.claude-shared/` is what makes private repos work. Untested in a real build so far: check with `git lfs version` inside a live agent container. Details and repair notes: `templates/patch-details/git-lfs.md`.
+
 ## 🎙️ Transcribing Audio/Video (`yt-dlp` + `whisper.cpp`)
 
 `yt-dlp` (downloads/extracts audio from YouTube and most other video sites) and Whisper (local, offline speech-to-text — no API key, no account, no data leaving the machine) are available through **three different paths** — two this repo builds and maintains, one the agent can improvise entirely on its own:
