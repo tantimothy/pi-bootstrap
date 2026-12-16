@@ -1,4 +1,8 @@
-# 🐳 Pi Bootstrap
+<p align="center">
+  <img src="assets/icon-512.png" alt="Pi Bootstrap icon" width="160">
+</p>
+
+<h1 align="center">Pi Bootstrap</h1>
 
 A lightweight TUI hub for deploying and managing containerized environments on a Raspberry Pi. Run `deploy.sh` to get an interactive menu — select an environment, configure it, and it handles the rest.
 
@@ -509,3 +513,7 @@ Repo-wide notes that don't belong in any single environment's own README:
   always the source of truth, this is a convenience index that goes stale
   the moment something's resolved — prune it accordingly rather than
   trusting it blindly.
+
+## Icon
+
+Branding assets live in [`assets/`](assets/): `AppIcon.icns` (macOS), `favicon.ico`, `apple-touch-icon.png`, `icon-*.png` and `site.webmanifest` for web pages, and `social-preview.png` (1280x640) for GitHub's Social preview (repo Settings → General → Social preview → Upload an image).
