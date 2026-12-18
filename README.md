@@ -4,14 +4,20 @@
 
 <h1 align="center">Pi Bootstrap</h1>
 
-A lightweight TUI hub for deploying and managing containerized environments on a Raspberry Pi. Run `deploy.sh` to get an interactive menu — select an environment, configure it, and it handles the rest.
+<p align="center"><b>One menu to deploy and manage 28 self-hosted Docker environments on a Raspberry Pi or Mac.</b><br>
+Coding agents, personal AI assistants, Pi-hole + WireGuard, SDR, pentest rigs, and more — each one a self-contained folder.</p>
+
+<p align="center"><img src="assets/menu.gif" alt="The deploy.sh menu: browsing environment categories" width="720"></p>
+
+## Quick start
 
 ```bash
-# Clone and run
 git clone https://github.com/tantimothy/pi-bootstrap.git
 cd pi-bootstrap
 ./deploy.sh
 ```
+
+Pick an environment, answer a few prompts, done. Re-run any time to reconfigure, rebuild, stop, back up, or tear down.
 
 Or run directly on a fresh Pi without cloning:
 
@@ -29,6 +35,36 @@ through this raw-content path at all, so it isn't subject to the same rate-limit
 The `-f` flag matters either way: without it, curl treats any HTTP error response — including
 that 429 page — as "success" and pipes its body straight into `bash`, which executes it as
 garbled commands instead of failing cleanly.
+
+## Why
+
+Every self-hosted tool wants its own compose file, its own `.env`, its own "how do I update this" ritual. Pi Bootstrap puts them behind one pure-bash `dialog` menu (no package manager, no build step) with the same lifecycle for all of them:
+
+- **FAST** reconcile without pulling fresh images, **CLEAN** rebuild safely (a failed build leaves your running container alone), plus **STOP**, **INFO**, **TEARDOWN** and **WIPE**.
+- **Your data survives rebuilds.** Persistent dirs and volumes are declared per environment, so `backup.sh` / `restore.sh` archive everything in one go.
+- **Update checks** for every running container (`check-updates.sh --apply`).
+- **Runs on a Pi and on macOS** (bash 3.2 compatible).
+- **Add your own** by dropping a folder in `environments/`: a `docker-compose.yml` is all it needs.
+
+## What's inside
+
+| Category | Environments |
+|:---|:---|
+| Coding CLIs (SSH in, land in tmux) | claude-cli, codex-cli, aider, opencode, earendil-pi-agent |
+| Personal agent platforms | nanoclaw-mnemon (persistent-memory assistant on Telegram/WhatsApp/Discord), openclaw, hermes |
+| Models & routing | ollama, llm-gateways (LiteLLM, Portkey), chat-frontends (Open WebUI, SillyTavern, LobeHub, …) |
+| Agent control | executor, browser (human-loginable Chromium for agents), herdr-client, collie-client |
+| Networking & security | pihole-wireguard (14-container monitoring stack), internet-pi, ntopng, kali-pentest, metasploit, legion, dragonos-sdr |
+| Retro & fun | classic-mac-vnc, infinite-mac |
+| Management & host setup | portainer, pi-barebones, mac-terminal-setup, macintoshpi |
+
+Full table with details: [Environments](#️-environments).
+
+## Status
+
+Actively developed. Docker builds are only verified by running them, so some environments may not yet have been tested end to end on every platform; caveats are noted in each environment's README. Issues and PRs welcome. Licensed under the [MIT License](LICENSE).
+
+---
 
 ### Which commit you're running
 
@@ -73,6 +109,19 @@ network; the ahead/behind counts are as fresh as the fetch that already ran at s
 | [pi-barebones](environments/pi-barebones/) | Minimal Pi setup — tmux, fastfetch system info, TigerVNC remote desktop, custom package installs and `.bashrc` tweaks |
 | [ntopng](environments/ntopng/) | Deep per-flow traffic analysis — DPI (nDPI), historical/timeseries trends via Redis. Split out as its own environment since it's heavyweight; pairs well alongside pihole-wireguard on a Pi with headroom to spare |
 | [portainer](environments/portainer/) | Container visualization & management — full container/network/volume/image management UI with a live topology view. General-purpose Docker tooling, useful alongside any other environment on this Pi |
+| [aider](environments/aider/) | Provider-agnostic terminal coding agent ([Aider](https://aider.chat)) in a container with its own SSH server and persistent tmux session |
+| [opencode](environments/opencode/) | Batteries-included terminal coding agent ([OpenCode](https://opencode.ai)) in a container with its own SSH server and persistent tmux session |
+| [hermes](environments/hermes/) | [Hermes Agent](https://github.com/NousResearch/hermes-agent): a personal agent platform with a learning loop, spanning a CLI, a TUI and a messaging gateway |
+| [executor](environments/executor/) | [Executor](https://github.com/RhysSullivan/executor) MCP gateway: one endpoint for every integration, with credentials held server-side and per-tool allow, approve or block |
+| [ollama](environments/ollama/) | Shared native Ollama runtime on the host, used by NanoClaw, the chat frontends and the LLM gateways, with model management from the deploy menu |
+| [metasploit](environments/metasploit/) | Minimal Kali container for the Metasploit Framework and Armitage |
+| [legion](environments/legion/) | Minimal Kali container for the Legion network reconnaissance tool |
+| [classic-mac-vnc](environments/classic-mac-vnc/) | Basilisk II (Mac OS 7/8) and SheepShaver (Mac OS 9) served over VNC |
+| [infinite-mac](environments/infinite-mac/) | [Infinite Mac](https://github.com/mihaip/infinite-mac): System 1 through Mac OS 9 running in the browser via WebAssembly |
+| [macintoshpi](environments/macintoshpi/) | Mac OS 7/8/9 emulation directly on a Raspberry Pi, wrapping [jaromaz/MacintoshPi](https://github.com/jaromaz/MacintoshPi) |
+| [mac-terminal-setup](environments/mac-terminal-setup/) | Terminal bootstrap for a Mac: git-aware prompt, tmux auto-attach, fastfetch |
+| [herdr-client](environments/herdr-client/) | [Herdr](https://herdr.dev), a terminal multiplexer that shows whether each AI agent pane is blocked, working, done or idle (runs on your client machine) |
+| [collie-client](environments/collie-client/) | [Collie](https://colliepwa.dev), a mobile web interface for terminal AI agents, served over Tailscale (runs on your client machine) |
 
 ---
 
