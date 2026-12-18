@@ -7,6 +7,8 @@
 <p align="center"><b>One menu to deploy and manage 28 self-hosted Docker environments on a Raspberry Pi or Mac.</b><br>
 Coding agents, personal AI assistants, Pi-hole + WireGuard, SDR, pentest rigs, and more — each one a self-contained folder.</p>
 
+<p align="center"><img src="assets/menu.gif" alt="The deploy.sh menu: browsing environment categories" width="720"></p>
+
 ## Quick start
 
 ```bash
