@@ -5,6 +5,78 @@ each as its own dated section below — not just one story. Add a new `## `
 section here the next time a real issue in this environment gets root-caused
 and fixed, rather than starting a separate file.
 
+## Summary of Lessons (quick reference)
+
+A condensed index of the lessons from the sections below and from
+`nanoclaw.md`. Each section's own "General Lessons" has the detail.
+
+**Patching upstream source**
+- Version-mark every patch block and bump the version whenever its text changes; a content-blind "already applied?" grep leaves stale text on every existing install.
+- Writing a file is not the deliverable — the fix must reach the running process (rebuild the image, then replace containers).
+- Per-group derived images (`nanoclaw-agent-v2-<slug>:<group-id>`) are never rebuilt by upstream; rebuild them after every base rebuild.
+- Check anchors before splicing; a missing anchor skips that sub-patch loudly, never splices blind or aborts the deploy.
+- A patch that creates a standalone file is all-or-nothing with its splices (untracked files survive CLEAN's `git reset --hard`).
+- Validate patches against a real shallow clone of upstream with `tsc --noEmit`; when upstream restructures, port the patch rather than re-matching anchors.
+- Hand-added admin-session fixes don't survive CLEAN; fold them into the patch that owns the feature.
+
+**CLEAN and skill installs**
+- CLEAN silently reverted `/add-telegram` and `/add-onecli`; replay a skill's declarative steps (copy/append/dep), never its imperative ones.
+- Reapply the local-edit snapshot per file; one conflicting `package.json` otherwise drops every other edit.
+- State that survives a reset needs refreshing, not just a presence check.
+- `mktemp` + rewrite + `mv` silently drops a file's executable bit.
+
+**Diagnosis**
+- A container being up does not mean the service inside is healthy (Telegram was down 3 days behind a one-shot relaunch check).
+- Test reachability from where the code runs: `ollama_available: false` survived five rounds because every probe ran on the host, not in a container.
+- A check adjusted to pass may have lost coverage (`host.docker.internal` -> `localhost`).
+- If a fix ships and the symptom persists, re-examine the diagnosis, not the delivery.
+- "No error in the logs" is not evidence nothing went wrong (`if (x) { try … }` with no `else` logged success for dropped approval cards).
+- "Which model are you?" is not a reliable check.
+- A plausible mechanism plus an upstream bug report is a hypothesis until the same live repro comes back clean; isolate before guessing again.
+
+**Design and operations**
+- A limit on what requests work is not a limit on the work; bound the scarce resource (live containers, `NANOCLAW_MAX_ACTIVE_CONTAINERS`).
+- Check what a kill costs downstream (preempting a task must not charge a retry).
+- A store's retention policy is part of its interface (bulk-importing the wiki into mnemon put reference material in a store built to forget).
+- Subsystems can share a keying scheme undocumented (`agent_group_id` links mnemon memory and channel wiring).
+- Documentation not in front of the user at the moment of need still causes confusion.
+- Patch status strings say what happened and point at the detail doc; they don't explain.
+- When porting a fix between deploy modes, check each patch against the mode's real architecture.
+
+**From the NanoClaw root admin (operator's-eye view, 2026-12), in rough order of importance**
+
+*Know which layer a change lives in*
+- `.env`, `data/` and `groups/` survive CLEAN. Hand edits to tracked `src/` do not, and neither did skill-installed integrations (Telegram, OneCLI) until #327/#328.
+- Anything worth keeping either lives in the surviving layer or becomes a pi-bootstrap patch. The `pi-bootstrap-patch-fixes.md` log was the real route: pi-bootstrap replaced the admin's hand edits with its own fenced versions, and they held through the last CLEAN.
+
+*"Telegram isn't responding" has had four different causes*
+- A quarantined adapter, an empty gateway list that crash-looped the service, an unreachable proxy host, and host overload.
+- In the overload case Telegram was receiving and routing fine. Check whether inbound messages are logged before touching Telegram.
+
+*Capacity is the real constraint*
+- The host has 8 cores and one agent can burst to 1-2. Tasks sharing a cron slot added up gradually until one Monday tipped it over.
+- `NANOCLAW_MAX_ACTIVE_CONTAINERS` limits load; reconcile concurrency does not (those calls return before the container finishes).
+- Pausing a task does not stop one already due. Killing containers is pointless because the scheduler respawns them.
+- Stagger new tasks (now in the agent's standing instructions).
+
+*Shared resources need coordination*
+- The browser is one shared Chrome; `browser-lock` only works if agents follow it.
+- The agent's wiki, memory and credentials are shared by every chat wired to the same agent.
+
+*Verify against ground truth*
+- Two wrong guesses, each settled by evidence: `agent-browser` is not always private, and lowering reconcile concurrency did not fix the overload.
+- Don't trust a SKIPPED row, a load average (it lags), or a first guess. Query the thing itself: the browser's page list, a live container, log lines after a restart.
+- Hidden dependencies matter: OneCLI's Postgres database nearly took everything down.
+
+*Housekeeping*
+- Rebuild the derived agent image after a CLEAN and write the smoke-test file so the check isn't repeated.
+- `/tmp` on the Mac was seen at 90-99% full and never rechecked.
+
+*Still open*
+- Confirm the cap actually defers a spawn on a busy Monday.
+- Decide whether `NANOCLAW_RECONCILE_CONCURRENCY` should be 4 or 8 (the deploy form overwrites it).
+- Decide whether the family chat should get its own agent so credentials such as `.netrc` aren't shared.
+
 ## Mnemon Hook Registration
 
 **Status:** retrospective. The fix below is merged (PRs
