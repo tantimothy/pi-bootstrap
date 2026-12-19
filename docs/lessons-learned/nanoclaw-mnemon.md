@@ -43,6 +43,40 @@ A condensed index of the lessons from the sections below and from
 - Patch status strings say what happened and point at the detail doc; they don't explain.
 - When porting a fix between deploy modes, check each patch against the mode's real architecture.
 
+**From the NanoClaw root admin (operator's-eye view, 2026-12), in rough order of importance**
+
+*Know which layer a change lives in*
+- `.env`, `data/` and `groups/` survive CLEAN. Hand edits to tracked `src/` do not, and neither did skill-installed integrations (Telegram, OneCLI) until #327/#328.
+- Anything worth keeping either lives in the surviving layer or becomes a pi-bootstrap patch. The `pi-bootstrap-patch-fixes.md` log was the real route: pi-bootstrap replaced the admin's hand edits with its own fenced versions, and they held through the last CLEAN.
+
+*"Telegram isn't responding" has had four different causes*
+- A quarantined adapter, an empty gateway list that crash-looped the service, an unreachable proxy host, and host overload.
+- In the overload case Telegram was receiving and routing fine. Check whether inbound messages are logged before touching Telegram.
+
+*Capacity is the real constraint*
+- The host has 8 cores and one agent can burst to 1-2. Tasks sharing a cron slot added up gradually until one Monday tipped it over.
+- `NANOCLAW_MAX_ACTIVE_CONTAINERS` limits load; reconcile concurrency does not (those calls return before the container finishes).
+- Pausing a task does not stop one already due. Killing containers is pointless because the scheduler respawns them.
+- Stagger new tasks (now in the agent's standing instructions).
+
+*Shared resources need coordination*
+- The browser is one shared Chrome; `browser-lock` only works if agents follow it.
+- The agent's wiki, memory and credentials are shared by every chat wired to the same agent.
+
+*Verify against ground truth*
+- Two wrong guesses, each settled by evidence: `agent-browser` is not always private, and lowering reconcile concurrency did not fix the overload.
+- Don't trust a SKIPPED row, a load average (it lags), or a first guess. Query the thing itself: the browser's page list, a live container, log lines after a restart.
+- Hidden dependencies matter: OneCLI's Postgres database nearly took everything down.
+
+*Housekeeping*
+- Rebuild the derived agent image after a CLEAN and write the smoke-test file so the check isn't repeated.
+- `/tmp` on the Mac was seen at 90-99% full and never rechecked.
+
+*Still open*
+- Confirm the cap actually defers a spawn on a busy Monday.
+- Decide whether `NANOCLAW_RECONCILE_CONCURRENCY` should be 4 or 8 (the deploy form overwrites it).
+- Decide whether the family chat should get its own agent so credentials such as `.netrc` aren't shared.
+
 ## Mnemon Hook Registration
 
 **Status:** retrospective. The fix below is merged (PRs
