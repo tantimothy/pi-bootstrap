@@ -271,8 +271,26 @@ _sync_to_remote_tip() {
 
 echo "🔍 Checking execution environment..."
 # Determine PROJECT_DIR unconditionally so it is always set, even on re-exec.
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+# Resolve the repo from where this script lives, NOT from $PWD: running
+# ~/projects/bootstrap/deploy.sh from inside some other git repo (e.g.
+# ~/nanoclaw-mnemon) made `git rev-parse` there report *that* repo, so
+# deploy.sh fetched/synced the wrong tree and then exec'd a deploy.sh that
+# doesn't exist in it. Only when the script isn't a real file on disk
+# (curl | bash) do we look at $PWD, and then only if it is this project.
+_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+_IN_REPO=0
+if [ -n "$_SELF_DIR" ] && [ -f "$_SELF_DIR/deploy.sh" ] && [ -f "$_SELF_DIR/lib/deploy-lib.sh" ]; then
+    if git -C "$_SELF_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        PROJECT_DIR=$(git -C "$_SELF_DIR" rev-parse --show-toplevel)
+        _IN_REPO=1
+    else
+        PROJECT_DIR="$FALLBACK_PROJECT_DIR"
+    fi
+elif git rev-parse --is-inside-work-tree >/dev/null 2>&1 && \
+     [ -f "$(git rev-parse --show-toplevel)/deploy.sh" ] && \
+     [ -f "$(git rev-parse --show-toplevel)/lib/deploy-lib.sh" ]; then
     PROJECT_DIR=$(git rev-parse --show-toplevel)
+    _IN_REPO=1
 else
     PROJECT_DIR="$FALLBACK_PROJECT_DIR"
 fi
@@ -280,7 +298,7 @@ fi
 # Sync from remote, then re-exec so the fresh code is the one that runs.
 # Skipped when already re-exec'd to avoid an infinite loop.
 if [ "$1" != "--updated" ]; then
-    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if [ "$_IN_REPO" = 1 ]; then
         cd "$PROJECT_DIR" || exit 1
         echo "🏠 Running from within local repository: $PROJECT_DIR"
         echo "📥 Fetching latest upstream tree..."

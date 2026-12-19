@@ -1537,3 +1537,11 @@ upstream project, not mock files — see `CLAUDE.md` and
 - **Symptom risk:** The directory name is the compose project name, the image prefix (`pi-pi` → `earendil-pi-agent-pi`) and the `maintenance.yaml` glob, and the untracked `.env` does not move with `git mv`.
 - **Fix:** `pre-deploy.sh` copies the old `.env`, removes the old project's container (a `container_name` collision otherwise), and leaves explicitly-named volumes alone.
 - **General lesson:** Explicit `name:` on volumes made the rename data-safe; rename checklist = dir, `config/environments.yaml`, `maintenance.yaml` glob, cross-references in other READMEs/docs, and untracked per-install files.
+
+## deploy.sh resolved "the repo" from $PWD, not from itself (2026-12-19)
+
+- **Status:** Fixed, untested on the reporter's Mac (syntax-checked, path resolution probed).
+- **Symptom:** Running `~/projects/bootstrap/deploy.sh` from inside another git repo (`~/nanoclaw-mnemon`) reported "Running from within local repository: /Users/homer/nanoclaw-mnemon", fetched *that* repo, then failed with `bash: .../nanoclaw-mnemon/deploy.sh: No such file or directory`.
+- **Root cause:** `git rev-parse --is-inside-work-tree` / `--show-toplevel` answer for the current directory, so any unrelated repo as `$PWD` hijacked `PROJECT_DIR` and the sync/re-exec.
+- **Fix:** Resolve the repo from the script's own location (`git -C "$(dirname "${BASH_SOURCE[0]}")"`). Only when the script isn't a real file (`curl | bash`) is `$PWD` consulted, and only if it contains `deploy.sh` and `lib/deploy-lib.sh`.
+- **General lesson:** A script that manages its own repo must anchor on its own path; `$PWD` belongs to the caller.
