@@ -197,6 +197,14 @@ Restoring works the same whether it's the same Pi or a brand new machine — clo
 
 ---
 
+## 🪵 Docker Log Cap & SD-Card Wear
+
+Docker's default `json-file` log driver never rotates, so many chatty containers can fill a Pi's drive and keep writing to its SD card. On Linux, `deploy.sh` offers (once, with a yes/no prompt) to merge `"log-driver": "json-file"` and `"log-opts": {"max-size": "10m", "max-file": "3"}` into `/etc/docker/daemon.json` — at most ~30 MB per container. Existing keys in `daemon.json` are never overwritten (it is backed up first), and declining is remembered (`~/.pi-bootstrap/docker-log-cap-declined`).
+
+- Tune via `DOCKER_LOG_MAX_SIZE` / `DOCKER_LOG_MAX_FILE` in a root `.env` (see `.env.example`); `DOCKER_LOG_MAX_SIZE=off` disables it.
+- Applying it restarts Docker (and so every container). It only affects containers created afterwards — run **CLEAN** on an environment to recreate its containers under the new cap.
+- Further SD-wear reductions are left to you: run Docker's data root from an SSD, `log2ram` for `/var/log`, and `SystemMaxUse=100M` in `/etc/systemd/journald.conf.d/` to cap the journal.
+
 ## 🔍 Checking for Image Updates
 
 `FAST` deliberately doesn't pull a fresh image for a container that's already running (see the Policy Matrix below) — only `CLEAN` does. That means a container can quietly fall behind upstream indefinitely if you only ever redeploy with `FAST`. `check-updates.sh` answers "what's actually out of date right now" without touching anything:

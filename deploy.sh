@@ -367,6 +367,10 @@ source "$PROJECT_DIR/lib/deploy-lib.sh"
 source "$PROJECT_DIR/lib/yaml-lib.sh"
 _require_yq || exit 1
 
+# One-time host default: cap Docker container logs (Linux only, asks first).
+source "$PROJECT_DIR/lib/docker-host-lib.sh"
+ensure_docker_log_caps "$PROJECT_DIR" || true
+
 # --- DIAGNOSTIC BLOCK ---
 if [ ! -d "environments" ]; then
     dialog --title " Error " --msgbox "Missing directory: Could not find an 'environments/' folder at: $PROJECT_DIR" 8 60
