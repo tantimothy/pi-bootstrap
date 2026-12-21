@@ -228,8 +228,13 @@ Optional read-only checks of the Pi's current Docker configuration and status (n
 if sudo test -f /etc/docker/daemon.json; then
     sudo dockerd --validate --config-file /etc/docker/daemon.json
 fi
-systemctl is-active docker
-sudo env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock info --format '{{.LoggingDriver}}'
+# Do not query an inactive daemon (a socket-activated service could start).
+if systemctl is-active --quiet docker; then
+    sudo timeout 5s env -u DOCKER_CONTEXT -u DOCKER_HOST -u DOCKER_TLS_VERIFY \
+        docker --host unix:///var/run/docker.sock info --format '{{.LoggingDriver}}'
+else
+    echo "Docker is not active; skipping the API check."
+fi
 ```
 
 If the engine does not recognize `--validate`, stop that check; do not run `dockerd` without it. A successful test run does not imply the cap is installed on the Pi. Do not run `deploy.sh`, invoke `ensure_docker_log_caps`, restart Docker, or run **CLEAN** merely to verify this patch on a live host.
