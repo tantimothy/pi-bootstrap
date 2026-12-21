@@ -63,6 +63,21 @@ _docker_log_restore() {
     fi
 }
 
+# Configuration problems the operator must fix by hand are reported once per
+# distinct (problem, settings, file contents), then stay quiet, so they do not
+# repeat on every deploy. Returns 1 the first time (cap not applied), 0 after.
+_docker_log_warn_once() {
+    local msg="$1" conf="$2" key seen_file="${HOME}/.pi-bootstrap/docker-log-cap-warned"
+    key=$(printf '%s|%s|%s|%s' "$msg" "${DOCKER_LOG_MAX_SIZE:-}" "${DOCKER_LOG_MAX_FILE:-}" \
+        "$(cksum < "$conf" 2>/dev/null || sudo cksum < "$conf" 2>/dev/null)" | cksum | tr -d ' ')
+    if [ -f "$seen_file" ] && grep -qx -- "$key" "$seen_file" 2>/dev/null; then
+        return 0
+    fi
+    echo "$msg" >&2
+    mkdir -p "$(dirname "$seen_file")" 2>/dev/null && printf '%s\n' "$key" >> "$seen_file" 2>/dev/null
+    return 1
+}
+
 # 0 = skipped or applied; 1 = cap not applied (no change or recovered);
 # 2 = rollback/recovery failed, deployment must stop.
 # The public entry point always targets the system config; the explicit path
@@ -91,6 +106,15 @@ _ensure_docker_log_caps() {
     case "$max_size" in off|OFF|0|"") return 0 ;; esac
     [ -f "$_DOCKER_LOG_DECLINED_FLAG" ] && return 0
 
+    # Already capped? Skip before any package install or prompt.
+    if command -v jq >/dev/null 2>&1 && [ -f "$conf" ] && [ ! -L "$conf" ]; then
+        local early
+        if early=$(cat -- "$conf" 2>/dev/null || sudo cat -- "$conf" 2>/dev/null) &&
+           printf '%s' "$early" | jq -e '(."log-opts" // {}) | has("max-size")' >/dev/null 2>&1; then
+            return 0
+        fi
+    fi
+
     command -v jq >/dev/null 2>&1 || sudo apt-get install -y jq >/dev/null 2>&1
     if ! command -v jq >/dev/null 2>&1; then
         echo "⚠️  jq unavailable — skipping Docker log cap. Set log-opts in $conf manually." >&2
@@ -111,15 +135,15 @@ _ensure_docker_log_caps() {
         fi
     fi
     if ! printf '%s' "$existing" | jq -es 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
-        echo "❌ $conf is not a single JSON object — leaving it alone." >&2
-        return 1
+        _docker_log_warn_once "❌ $conf is not a single JSON object — leaving it alone." "$conf"
+        return $?
     fi
 
     local drv
     if ! drv=$(printf '%s' "$existing" | jq -er '
         if has("log-driver") then ."log-driver" | select(type == "string" and length > 0) else "json-file" end'); then
-        echo "❌ Invalid log-driver in $conf — leaving it alone." >&2
-        return 1
+        _docker_log_warn_once "❌ Invalid log-driver in $conf — leaving it alone." "$conf"
+        return $?
     fi
     # Leave intentionally selected non-rotating/custom drivers alone.
     case "$drv" in json-file|local) ;; *) return 0 ;; esac
@@ -129,8 +153,8 @@ _ensure_docker_log_caps() {
         if has("log-opts") then
             ."log-opts" | if type == "object" then all(.[]; type == "string") else false end
         else true end' >/dev/null 2>&1; then
-        echo "❌ Invalid log-opts in $conf — leaving it alone." >&2
-        return 1
+        _docker_log_warn_once "❌ Invalid log-opts in $conf — leaving it alone." "$conf"
+        return $?
     fi
     # An explicitly configured size (including an administrator's choice of
     # unlimited) is left alone, as before. Do not restart an already-set host.
@@ -150,8 +174,8 @@ _ensure_docker_log_caps() {
     # existing max-file even when it differs from the requested default.
     if ! [[ "$max_size" =~ ^[0-9]*[1-9][0-9]*([kKmMgG]([bB])?)?$ ]] ||
        ! [[ "$effective_file" =~ ^[0-9]*[1-9][0-9]*$ ]]; then
-        echo "❌ Invalid Docker log cap — use a positive size (e.g. 10m) and positive max-file count." >&2
-        return 1
+        _docker_log_warn_once "❌ Invalid Docker log cap — use a positive size (e.g. 10m) and positive max-file count." "$conf"
+        return $?
     fi
 
     local msg="Docker logs can fill the drive and wear out an SD card.
@@ -222,6 +246,7 @@ This restarts Docker and can interrupt EVERY container on this host. It only aff
     # this flag or any invalid configuration; never fall back to starting it.
     if ! sudo dockerd --validate --config-file "$candidate"; then
         echo "❌ Docker configuration validation failed — leaving $conf alone." >&2
+        echo "   (dockerd --validate needs Docker 23 or newer; check 'dockerd --version'.)" >&2
         sudo rm -f -- "$candidate"
         return 1
     fi

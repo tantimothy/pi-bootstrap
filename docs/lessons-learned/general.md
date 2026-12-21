@@ -1545,3 +1545,10 @@ upstream project, not mock files — see `CLAUDE.md` and
 - **Root cause:** `git rev-parse --is-inside-work-tree` / `--show-toplevel` answer for the current directory, so any unrelated repo as `$PWD` hijacked `PROJECT_DIR` and the sync/re-exec.
 - **Fix:** Resolve the repo from the script's own location (`git -C "$(dirname "${BASH_SOURCE[0]}")"`). Only when the script isn't a real file (`curl | bash`) is `$PWD` consulted, and only if it contains `deploy.sh` and `lib/deploy-lib.sh`.
 - **General lesson:** A script that manages its own repo must anchor on its own path; `$PWD` belongs to the caller.
+
+## Docker log-cap restart status was discarded (2026-12-21)
+
+- **Status:** Fixed in the follow-up to #346; real restart/rollback untested on a Pi (simulated tests only).
+- **Symptom risk:** `ensure_docker_log_caps` ran `systemctl restart docker`, ignored its result and printed success, and `deploy.sh` discarded the function status (`|| true`), so a broken `daemon.json` could leave Docker down while the deploy carried on.
+- **Fix:** Validate a staged file with `dockerd --validate` (Docker 23+, fail closed), replace atomically, check restart and readiness, roll back on failure, and use a distinct status (2) so `deploy.sh` aborts only when recovery fails. Operator-fixable config problems warn once, not on every deploy.
+- **General lessons:** Never `|| true` a function whose failure can mean "unhealthy host"; give "skipped" and "broke something" different exit codes. A disruptive host change needs stage, validate, atomic replace, verify, rollback. Don't put an expensive or side-effecting step (package install) ahead of the cheap "nothing to do" check.
