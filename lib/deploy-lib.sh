@@ -11,7 +11,7 @@
 #
 # deploy_environment <env_dir> <policy> [docker_cmd]
 #   env_dir    — absolute path to the environment directory
-#   policy     — FAST | STOP | TEARDOWN | CLEAN | REBUILD
+#   policy     — FAST | STOP | TEARDOWN | CLEAN | REBUILD | ROLLBACK (compose only)
 #   docker_cmd — defaults to "docker" (pass "sudo docker" etc. as needed)
 #
 # REBUILD (docker-compose.yml/Dockerfile archetypes only) is a normal
@@ -139,6 +139,76 @@ _selflog_stop() {
     unset _SELFLOG_FILE
 }
 
+# ---------------------------------------------------------------------------
+# Rollback snapshots (docker-compose.yml archetype)
+#
+# CLEAN/REBUILD replace running containers. Right before that happens — and
+# only after the new images built successfully — the image each container is
+# running is tagged pi-bootstrap-rollback/<env>-<service>:previous. Tagging is
+# instant and copies nothing (unlike `docker commit`), but the tag keeps that
+# old image from being swept by the post-deploy `image prune -f`, so each
+# environment holds one extra generation of its images on disk until the next
+# CLEAN replaces the tag. Volumes/bind mounts are NOT snapshotted: a rollback
+# restores code, not data.
+# ---------------------------------------------------------------------------
+_ROLLBACK_REPO_PREFIX="pi-bootstrap-rollback"
+
+_rollback_ref() {
+    # env name + service key -> lowercase image reference (repo names must be)
+    printf '%s/%s-%s:previous' "$_ROLLBACK_REPO_PREFIX" "$1" "$2" | tr 'A-Z' 'a-z'
+}
+
+# snapshot_for_rollback <docker_cmd> <env_name> — cwd must be the env dir.
+snapshot_for_rollback() {
+    local docker_cmd="$1" env_name="$2" cid svc img ref
+    while IFS= read -r cid; do
+        [ -n "$cid" ] || continue
+        svc=$($docker_cmd inspect "$cid" --format '{{ index .Config.Labels "com.docker.compose.service" }}' 2>/dev/null)
+        img=$($docker_cmd inspect "$cid" --format '{{.Image}}' 2>/dev/null)
+        [ -n "$svc" ] && [ -n "$img" ] || continue
+        ref=$(_rollback_ref "$env_name" "$svc")
+        if $docker_cmd tag "$img" "$ref" 2>/dev/null; then
+            echo "   📸 $svc: current image kept as $ref"
+        fi
+    done < <($docker_cmd compose ps -aq 2>/dev/null)
+}
+
+# has_rollback_snapshot <docker_cmd> <env_name> — 0 if any snapshot exists.
+has_rollback_snapshot() {
+    $1 images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+        | grep -qi "^${_ROLLBACK_REPO_PREFIX}/$2-"
+}
+
+# rollback_environment <docker_cmd> <env_name> — cwd must be the env dir.
+# Recreates every service that has a snapshot from it (no build, no pull),
+# via a throwaway compose override file; services without one are untouched.
+rollback_environment() {
+    local docker_cmd="$1" env_name="$2" svc ref override found=0
+    override=$(mktemp "${TMPDIR:-/tmp}/rollback-override.XXXXXX") || return 1
+    echo "services:" > "$override"
+    while IFS= read -r svc; do
+        [ -n "$svc" ] || continue
+        ref=$(_rollback_ref "$env_name" "$svc")
+        if $docker_cmd image inspect "$ref" >/dev/null 2>&1; then
+            printf '  %s:\n    image: %s\n    pull_policy: never\n' "$svc" "$ref" >> "$override"
+            echo "   ⏪ $svc -> $ref"
+            found=1
+        fi
+    done < <($docker_cmd compose config --services 2>/dev/null)
+    if [ "$found" -eq 0 ]; then
+        echo "❌ No rollback snapshots found for $env_name — nothing to roll back to."
+        rm -f "$override"
+        return 1
+    fi
+    $docker_cmd compose -f docker-compose.yml -f "$override" up -d --no-build --force-recreate
+    local rc=$?
+    rm -f "$override"
+    if [ $rc -eq 0 ]; then
+        echo "ℹ️  Running the previous images. A later FAST keeps them; CLEAN builds fresh ones again."
+    fi
+    return $rc
+}
+
 # The actual per-archetype deploy logic, split out of deploy_environment so
 # it can run inside _run_logged's own `bash -c` (a genuinely separate
 # process, spawned by `script` — local-scope closures over deploy_
@@ -212,7 +282,8 @@ _deploy_environment_body() {
                 echo "🐳 Docker Compose file detected [CLEAN]! Pulling/building fresh images before touching anything running..."
                 $docker_cmd compose pull 2>/dev/null
                 if $docker_cmd compose build --no-cache; then
-                    echo "🛑 Fresh images ready — tearing down and relaunching..."
+                    echo "🛑 Fresh images ready — keeping the current ones for rollback, then tearing down and relaunching..."
+                    snapshot_for_rollback "$docker_cmd" "$env_name"
                     $docker_cmd compose down 2>/dev/null || true
                     $docker_cmd compose up -d
                     rc=$?
@@ -239,7 +310,8 @@ _deploy_environment_body() {
                 # there's nothing local to rebuild there in the first place.
                 echo "🐳 Docker Compose file detected [REBUILD]! Rebuilding with Docker's layer cache (no image pull)..."
                 if $docker_cmd compose build; then
-                    echo "🛑 Rebuilt images ready — tearing down and relaunching..."
+                    echo "🛑 Rebuilt images ready — keeping the current ones for rollback, then tearing down and relaunching..."
+                    snapshot_for_rollback "$docker_cmd" "$env_name"
                     $docker_cmd compose down 2>/dev/null || true
                     $docker_cmd compose up -d
                     rc=$?
@@ -249,6 +321,11 @@ _deploy_environment_body() {
                     echo "❌ Build failed — leaving the existing stack untouched."
                     return 1
                 fi
+                ;;
+            ROLLBACK)
+                echo "⏪ [ROLLBACK] Recreating services from the images kept by the last CLEAN/REBUILD..."
+                rollback_environment "$docker_cmd" "$env_name"
+                return $?
                 ;;
             *)
                 echo "🐳 Docker Compose file detected [FAST]! Synchronizing stack changes using cached layer parameters..."
@@ -335,7 +412,7 @@ _deploy_environment_body() {
         return 1
     fi
 }
-export -f _deploy_environment_body
+export -f _deploy_environment_body _rollback_ref snapshot_for_rollback has_rollback_snapshot rollback_environment
 
 deploy_environment() {
     local env_dir="$1" policy="$2" docker_cmd="${3:-docker}"

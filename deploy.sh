@@ -1339,6 +1339,12 @@ if [ "$POLICY_HAS_LIFECYCLE" = "true" ]; then
     if [ "$POLICY_HAS_REBUILD" = "true" ]; then
         POLICY_MENU_ITEMS+=( "REBUILD" "Rebuild with Docker's cache (script/config edits, not new packages)" )
     fi
+    # ROLLBACK: generic docker-compose.yml archetype only (see lib/deploy-lib.sh
+    # snapshot_for_rollback) and only once a CLEAN/REBUILD has left snapshots.
+    if [ ! -f "$ENV_RUN_SH" ] && [ -f "$PROJECT_DIR/$SELECTED_PATH/docker-compose.yml" ] \
+       && has_rollback_snapshot "$DOCKER_CMD" "$(basename "$SELECTED_PATH")"; then
+        POLICY_MENU_ITEMS+=( "ROLLBACK" "Recreate from the images kept before the last CLEAN/REBUILD" )
+    fi
 else
     POLICY_MENU_ITEMS+=(
         "FAST"     "Run/re-run setup (always idempotent — safe to repeat)"
@@ -1399,6 +1405,9 @@ case "$REBUILD_POLICY" in
     REBUILD)
         CONFIRM_MSG="Rebuild [$ENV_NAME] using Docker's build cache?\n\nOnly layers whose own instructions changed are reinstalled — much faster than CLEAN, but the container is still replaced, so a successful rebuild does briefly interrupt service. A failed build leaves the existing setup untouched."
         ;;
+    ROLLBACK)
+        CONFIRM_MSG="Roll [$ENV_NAME] back to the images it ran before the last CLEAN/REBUILD?\n\nContainers are recreated from those images. Data volumes are NOT rolled back."
+        ;;
     WIPE)
         CONFIRM_MSG="⚠️  PERMANENTLY DELETE [$ENV_NAME]'s persisted data directories?\n\nThis cannot be undone. Make sure you've backed up first (./backup.sh) if you need this data."
         ;;
@@ -1447,7 +1456,7 @@ cd "$TARGET_WORKSPACE_DIR" || exit 1
 # =======================================================
 # 🔐 ADVANCED BULK FORM COMPILER WITH DEFAULT INJECTION
 # =======================================================
-if [ -f ".env.example" ] && [ "$REBUILD_POLICY" != "STOP" ] && [ "$REBUILD_POLICY" != "TEARDOWN" ] && [ "$REBUILD_POLICY" != "INFO" ] && [ "$REBUILD_POLICY" != "WIPE" ] && [[ "$REBUILD_POLICY" != ACTION_* ]]; then
+if [ -f ".env.example" ] && [ "$REBUILD_POLICY" != "STOP" ] && [ "$REBUILD_POLICY" != "TEARDOWN" ] && [ "$REBUILD_POLICY" != "INFO" ] && [ "$REBUILD_POLICY" != "WIPE" ] && [ "$REBUILD_POLICY" != "ROLLBACK" ] && [[ "$REBUILD_POLICY" != ACTION_* ]]; then
     echo "🔑 Building multi-field runtime parameters board..."
     
     KEYS=()
@@ -1730,7 +1739,8 @@ case "$REBUILD_POLICY" in
     STOP)     echo "✅ Environment [$ENV_NAME] stopped." ;;
     TEARDOWN) echo "✅ Environment [$ENV_NAME] torn down." ;;
     WIPE)     echo "✅ Environment [$ENV_NAME] data wiped." ;;
-    CLEAN)    echo "✅ Environment [$ENV_NAME] rebuilt from scratch." ;;
+    CLEAN)    echo "✅ Environment [$ENV_NAME] rebuilt from scratch. (Previous images kept for ROLLBACK, if this environment supports it.)" ;;
+    ROLLBACK) echo "✅ Environment [$ENV_NAME] rolled back." ;;
     INFO)     echo "✅ Environment [$ENV_NAME] info displayed." ;;
     *)        echo "✅ Environment [$ENV_NAME] deployed." ;;
 esac
