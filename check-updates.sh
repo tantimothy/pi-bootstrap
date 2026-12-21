@@ -52,6 +52,44 @@ fi
 APPLY=false
 [ "${1:-}" = "--apply" ] && APPLY=true
 
+# Every network-touching call below (registry pull, live `apt-get update`
+# inside a container) is bounded. Unbounded, a single stalled registry
+# connection or a container with dead DNS froze the whole scan with no output
+# after the last finished container, and nothing said which one was stuck.
+PULL_TIMEOUT="${CHECK_UPDATES_PULL_TIMEOUT:-300}"
+EXEC_TIMEOUT="${CHECK_UPDATES_EXEC_TIMEOUT:-120}"
+
+# _with_timeout <seconds> <command...> — exit status 124 on timeout, like
+# coreutils timeout. Falls back to a background watchdog where neither
+# `timeout` nor `gtimeout` exists (stock macOS). Stdin is always /dev/null so
+# nothing here can block waiting for input either.
+_with_timeout() {
+    local secs="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@" </dev/null; return $?
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$secs" "$@" </dev/null; return $?
+    fi
+    "$@" </dev/null &
+    local pid=$! wd rc
+    # Watchdog output goes to /dev/null so it can't hold open the pipe of a
+    # surrounding $(...) after the command itself has finished.
+    ( sleep "$secs"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    wd=$!
+    wait "$pid" 2>/dev/null; rc=$?
+    if kill -0 "$wd" 2>/dev/null; then
+        kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+    else
+        rc=124
+    fi
+    return $rc
+}
+
+# Transient "currently checking X" line (terminal only), overwritten by the
+# result line, so a hang shows exactly which container/step is stuck.
+_progress() { [ -t 1 ] && printf '\r\033[K⏳ %s' "$1"; return 0; }
+_clear_progress() { [ -t 1 ] && printf '\r\033[K'; return 0; }
+
 UP_TO_DATE=0
 SKIPPED=0
 UPDATES_AVAILABLE=()
@@ -249,8 +287,9 @@ check_locally_built() {
     dockerfile="$LOCAL_IMAGE_DOCKERFILE"
     apt_relevant="$LOCAL_IMAGE_APT_RELEVANT"
 
+    _progress "Checking $name ($image_ref): looking for apt..."
     local has_apt=false
-    $DOCKER exec "$container_id" sh -c 'command -v apt-get' >/dev/null 2>&1 && has_apt=true
+    _with_timeout "$EXEC_TIMEOUT" $DOCKER exec "$container_id" sh -c 'command -v apt-get' >/dev/null 2>&1 && has_apt=true
 
     # Neither a Dockerfile this repo recognizes as one of its own local
     # builds, nor apt-get inside — this isn't a known local build at all,
@@ -261,6 +300,7 @@ check_locally_built() {
     # looks identical to a genuinely local, never-pullable image like
     # darkstat or ntopng and hides what's actually worth investigating.
     if [ -z "$dockerfile" ] && [ "$has_apt" = "false" ]; then
+        _clear_progress
         echo "❓  $name ($image_ref) — pull failed, and this isn't a recognized local build:"
         echo "$pull_output" | sed 's/^/       /'
         SKIPPED=$((SKIPPED + 1))
@@ -268,6 +308,7 @@ check_locally_built() {
     fi
 
     if [ "$has_apt" = "false" ]; then
+        _clear_progress
         echo "⏭️   $name ($image_ref) — skipped, not pullable and not apt-based"
         SKIPPED=$((SKIPPED + 1))
         return
@@ -275,7 +316,8 @@ check_locally_built() {
 
     local upgradable=""
     if [ "$apt_relevant" = "true" ]; then
-        upgradable=$($DOCKER exec "$container_id" sh -c \
+        _progress "Checking $name ($image_ref): apt-get update inside container (up to ${EXEC_TIMEOUT}s)..."
+        upgradable=$(_with_timeout "$EXEC_TIMEOUT" $DOCKER exec "$container_id" sh -c \
             'apt-get update -qq >/dev/null 2>&1 && apt list --upgradable 2>/dev/null' \
             | grep -v '^Listing' || true)
     fi
@@ -297,7 +339,7 @@ check_locally_built() {
         # single-stage, where first and last `FROM` are the same line, so
         # this is a strict improvement with no behavior change for them.
         base_ref=$(grep '^FROM' "$dockerfile" | tail -1 | awk '{print $2}')
-        if [ -n "$base_ref" ] && $DOCKER pull "$base_ref" >/dev/null 2>&1; then
+        if [ -n "$base_ref" ] && { _progress "Checking $name ($image_ref): pulling base $base_ref..."; _with_timeout "$PULL_TIMEOUT" $DOCKER pull "$base_ref" >/dev/null 2>&1; }; then
             # NOT `docker history`'s IMAGE column (what this used to compare
             # against) — under BuildKit, Docker's default builder since
             # 23.0, that column reads `<missing>` for every layer except the
@@ -326,6 +368,7 @@ check_locally_built() {
         fi
     fi
 
+    _clear_progress
     if [ -n "$upgradable" ] || [ -n "$base_msg" ]; then
         echo "⬆️   $name ($image_ref) — UPDATE AVAILABLE (locally built — rebuild with CLEAN to apply)"
         [ -n "$base_msg" ] && echo "       🧱 $base_msg"
@@ -379,14 +422,16 @@ while IFS=$'\t' read -r NAME CONTAINER_ID <&3; do
     # send write: EOF", connection reset) is a network blip, not a verdict on
     # the image, and the layers already fetched make the retry cheap.
     PULL_OK=false
+    _progress "Checking $NAME ($IMAGE_REF): pulling (up to ${PULL_TIMEOUT}s per attempt)..."
     for PULL_ATTEMPT in 1 2 3; do
-        if PULL_OUTPUT=$($DOCKER pull "$IMAGE_REF" 2>&1); then
+        if PULL_OUTPUT=$(_with_timeout "$PULL_TIMEOUT" $DOCKER pull "$IMAGE_REF" 2>&1); then
             PULL_OK=true
             break
         fi
         [ "$PULL_ATTEMPT" -lt 3 ] && sleep $((PULL_ATTEMPT * 3))
     done
     if [ "$PULL_OK" != "true" ]; then
+        [ -z "$PULL_OUTPUT" ] && PULL_OUTPUT="pull produced no output (timed out after ${PULL_TIMEOUT}s?)"
         # Keep only the failure line(s), not the per-layer progress spam.
         PULL_OUTPUT=$(echo "$PULL_OUTPUT" | grep -viE 'Pulling fs layer|Waiting|Download complete|Pull complete|Already exists|Verifying Checksum|Extracting|Downloading' || true)
         check_locally_built "$NAME" "$IMAGE_REF" "$CONTAINER_ID" "$PULL_OUTPUT"
@@ -394,6 +439,7 @@ while IFS=$'\t' read -r NAME CONTAINER_ID <&3; do
     fi
 
     PULLED_IMAGE_ID=$($DOCKER inspect "$IMAGE_REF" --format '{{.Id}}' 2>/dev/null)
+    _clear_progress
 
     if [ "$PULLED_IMAGE_ID" = "$RUNNING_IMAGE_ID" ]; then
         echo "✅  $NAME ($IMAGE_REF) — up to date"
