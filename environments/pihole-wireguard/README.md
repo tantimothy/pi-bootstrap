@@ -16,7 +16,7 @@ This environment *does* have a `docker-compose.yml`, so unlike `dragonos-sdr`/`k
 - **Host DNS resilience** — two independent host-level fixes: disabling resolvconf's nameserver truncation after loopback addresses (otherwise the host loses its DNS fallback the moment Pi-hole goes down), and discovering the network's real DHCP-advertised DNS server (via a one-off `nmap` broadcast probe) to pin as Docker's own daemon-level DNS, since Docker's built-in detection is unreliable with more than one active host interface.
 - **PADD login launcher** — writes an idempotent `.bashrc` block that runs `~/padd.sh` on login, and writes Pi-hole's API password to `/etc/pihole/cli_pw` so PADD never has to take it as a visible CLI argument.
 - **Grafana dashboard provisioning** — downloads community dashboards on first deploy, rewriting each one's templated datasource variable (`${DS_...}`) to match the single Prometheus datasource this stack provisions.
-- **CLEAN's rollback fallback** — `docker commit`s every running container to a `<name>:clean-fallback` image *before* tearing it down, specifically because Compose matches existing containers by project/service labels rather than name, so a plain `docker rename` wouldn't survive the next `compose up`. The generic fallback's CLEAN keeps the previous images as `pi-bootstrap-rollback/<env>-<service>:previous` tags (no `docker commit`), released once the new containers are up, and offers a `ROLLBACK` menu action if the relaunch fails; this environment keeps its own `commit`-based snapshots instead.
+- **CLEAN's rollback** — before tearing the stack down, each running image is tagged `pi-bootstrap-rollback/pihole-wireguard-<service>:previous` (shared mechanism in `lib/deploy-lib.sh`; one generation, replaced on the next CLEAN) and the `deploy.sh` menu offers `ROLLBACK` to recreate from them. Replaces the old `docker commit` `<name>:clean-fallback` snapshots (legacy ones are removed on the next CLEAN).
 - **CLEAN's pull-before-teardown ordering, deliberately** — since Pi-hole may be this host's own DNS resolver, pulling fresh images has to happen *before* Pi-hole is stopped, or the pull itself can't resolve the registry hostname. The generic fallback's compose CLEAN already pulls before tearing down too, but doesn't know it needs to defer the *rollback snapshot* step until right before the swap, the way this script does.
 
 None of the host-level items above are things `docker-compose.yml` — or any generic Docker archetype — has syntax for at all; they're plain host configuration that has to happen around the container lifecycle, not inside it.
@@ -258,33 +258,13 @@ Select a policy when deploying from the menu, or set `REBUILD_POLICY` when runni
 | `INFO` | List data directories with sizes and useful commands (scrollable via `less` in an interactive terminal) |
 | `WIPE` | Delete persisted data directories (irreversible — back up first) |
 
-**`CLEAN` details:** images are pulled *before* the old containers are stopped — Pi-hole is this stack's own DNS resolver, so pulling only after teardown would leave the host unable to resolve registry hostnames on a self-hosted-DNS Pi. Before removal, each old container is snapshotted via `docker commit` into a `<name>:clean-fallback` image (a plain rename isn't enough, since Compose matches containers by label and would just recreate/destroy a renamed one on the next `up`). The tag is fixed, not timestamped — only the single most recent fallback is ever kept per container, since `docker commit` just moves the tag to the new image and the previous one is cleaned up right after, so the rollback command below never changes. Named volumes are left untouched.
+**`CLEAN` details:** images are pulled *before* the old containers are stopped — Pi-hole is this stack's own DNS resolver, so pulling only after teardown would leave the host unable to resolve registry hostnames on a self-hosted-DNS Pi. Locally-built images (darkstat, nettools) are rebuilt with `--pull --no-cache` before teardown. Before removal, each running image is kept as `pi-bootstrap-rollback/pihole-wireguard-<service>:previous` (one generation, replaced on the next CLEAN; see ROLLBACK below). Named volumes are left untouched.
 
 ### Rolling back a bad `CLEAN` deploy
 
-Every container gets a fallback snapshot, but **in practice Pi-hole is the only one you'd realistically need to roll back** — it's the single point of failure this whole mechanism exists to protect (the stack's own DNS resolver), and the rest (Grafana, Prometheus, the exporters, etc.) can just be redeployed or debugged normally without urgency. If a fresh Pi-hole image turns out broken:
+Pick **ROLLBACK** in `./deploy.sh` for this environment (offered only while a snapshot exists). Every service is recreated from the image it ran before the last CLEAN, with no build or pull. Pi-hole is the one you'd realistically need — it's the stack's own DNS resolver — but the whole stack is restored together.
 
-```bash
-# 1. Find the fallback image
-docker images | grep pihole | grep clean-fallback
-
-# 2. Stop and remove the broken container
-docker stop pihole
-docker rm pihole
-
-# 3. Run the fallback image with the same flags pihole normally uses
-#    (from docker-compose.yml: host networking, NET_ADMIN, etc-pihole bind mount)
-docker run -d --name pihole --network host --cap-add NET_ADMIN \
-  --restart unless-stopped \
-  -v "$(pwd)/etc-pihole:/etc/pihole" \
-  pihole:clean-fallback
-```
-
-`./etc-pihole` is a bind mount, not baked into the image, so all of Pi-hole's actual state (gravity database, custom blocklists, settings) is unaffected either way — this only rolls back the *software*, not the data.
-
-This container is no longer Compose-managed (no Compose labels), so before your next `./run.sh` run, `docker stop pihole && docker rm pihole` first — otherwise Compose will fail with a "name already in use" error trying to recreate it.
-
-For any other service, the same pattern applies — swap in that service's own volume/network/cap flags from `docker-compose.yml`.
+`./etc-pihole` and the other data directories are bind mounts, not baked into the images, so Pi-hole's state (gravity database, blocklists, settings) is unaffected either way — this only rolls back the *software*, not the data. The next CLEAN builds fresh images and replaces the rollback images; to reclaim the disk they hold in the meantime: `docker rmi $(docker images -q 'pi-bootstrap-rollback/pihole-wireguard-*')`.
 
 ---
 

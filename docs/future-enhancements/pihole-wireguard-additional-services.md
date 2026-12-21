@@ -232,8 +232,8 @@ logging product.
 ### Not recommended: Watchtower (auto-updating containers)
 
 The repo's `CLEAN` policy already implements a deliberate pull-then-verify
-update flow: pull fresh images *before* touching anything running, snapshot
-the previous container as `<name>:clean-fallback` before removal, so a bad
+update flow: pull fresh images *before* touching anything running, keep
+the previous images as `pi-bootstrap-rollback/*:previous` before removal, so a bad
 image never leaves nothing running at all (see the root `README.md`'s
 Policy Matrix and `pihole-wireguard/README.md`'s CLEAN-rollback section).
 An auto-updater silently replacing containers on its own schedule works

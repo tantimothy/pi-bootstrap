@@ -66,6 +66,14 @@ if [ "$POLICY" = "TEARDOWN" ]; then
     exit 0
 fi
 
+# ROLLBACK: recreate from the images kept by the last CLEAN (shared mechanism)
+if [ "$POLICY" = "ROLLBACK" ]; then
+    cd "$SCRIPT_DIR"
+    export DEPLOY_COMPOSE_CMD="$DOCKER_COMPOSE"
+    rollback_environment "$DOCKER" "$(basename "$SCRIPT_DIR")"
+    exit $?
+fi
+
 echo "=========================================================="
 echo "🎬 Subsystem Execution Pipeline Initiated"
 echo "⚙️  Active Compilation Strategy Policy: ${POLICY}"
@@ -571,32 +579,17 @@ elif [ "$POLICY" = "CLEAN" ]; then
         exit 1
     }
 
-    # Stop and snapshot the current containers into standalone fallback
-    # images before removing them. A plain `docker rename` isn't enough here:
-    # Compose matches existing containers by their project/service *labels*,
-    # not by current container name, so a renamed-but-still-labeled container
-    # would just get found and recreated (destroyed) by the very next
-    # `docker compose up`. `docker commit` produces a fully independent image
-    # with no Compose labels, so it's immune to that and is a real rollback.
-    #
-    # The tag is fixed (not timestamped) since only one fallback is ever kept
-    # per container — a stable tag means the rollback command never changes.
-    FALLBACK_TAG="clean-fallback"
-    echo "🛑 Stopping current containers and snapshotting them as a rollback fallback..."
+    # Keep the currently-running images for ROLLBACK (shared mechanism, see
+    # lib/deploy-lib.sh snapshot_for_rollback): a tag per service, one
+    # generation, replaced on the next CLEAN. Replaces this script's old
+    # `docker commit` <name>:clean-fallback snapshots. Done after the build
+    # succeeded, before teardown.
+    export DEPLOY_COMPOSE_CMD="$DOCKER_COMPOSE"
+    echo "📸 Keeping the current images for ROLLBACK, then stopping the stack..."
+    snapshot_for_rollback "$DOCKER" "$(basename "$SCRIPT_DIR")"
+    # Legacy snapshots from before this used the shared mechanism.
     for name in "${CONTAINER_NAMES[@]}"; do
-        if "$DOCKER" inspect "$name" &>/dev/null; then
-            "$DOCKER" stop "$name" &>/dev/null || true
-
-            # `docker commit` below moves the "${name}:clean-fallback" tag to
-            # the new image, leaving any previous image with that tag dangling
-            # (untagged) rather than removing it — capture its ID first so it
-            # can be cleaned up after, keeping just the one fallback around.
-            OLD_FALLBACK_ID=$("$DOCKER" images -q "${name}:${FALLBACK_TAG}") || true
-
-            "$DOCKER" commit "$name" "${name}:${FALLBACK_TAG}" &>/dev/null || true
-
-            [ -n "$OLD_FALLBACK_ID" ] && "$DOCKER" rmi "$OLD_FALLBACK_ID" &>/dev/null || true
-        fi
+        "$DOCKER" rmi "${name}:clean-fallback" &>/dev/null || true
     done
 
     # Named volumes are deliberately left alone (no --volumes) since the goal
@@ -605,9 +598,7 @@ elif [ "$POLICY" = "CLEAN" ]; then
     # ones in their place.
     $DOCKER_COMPOSE --env-file "$ENV_FILE" down --remove-orphans || true
 
-    echo "ℹ️  Old containers snapshotted as <name>:${FALLBACK_TAG} images (previous fallback per container, if any, was replaced)."
-    echo "   List them:   docker images | grep clean-fallback"
-    echo "   Restore one: docker run --name <name> --restart unless-stopped <original volume/network flags from docker-compose.yml> <name>:${FALLBACK_TAG}"
+    echo "ℹ️  Previous images kept as pi-bootstrap-rollback/* — choose ROLLBACK in deploy.sh to restore them."
 else
     echo "❌ Error: Unrecognized runtime policy context profile: '${POLICY}'" >&2
     exit 1
