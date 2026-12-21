@@ -559,6 +559,18 @@ elif [ "$POLICY" = "CLEAN" ]; then
     echo "📥 Pulling fresh image layers while Pi-hole is still up to serve DNS..."
     $DOCKER_COMPOSE --env-file "$ENV_FILE" pull
 
+    # `compose pull` skips services built from a Dockerfile (darkstat,
+    # nettools), and `up -d` only builds an image that doesn't exist yet — so
+    # without this step CLEAN reused the old locally-built images forever and
+    # check-updates.sh kept flagging them right after every CLEAN. Built here,
+    # before teardown, so a failed build leaves the running stack untouched
+    # and Pi-hole is still up to serve DNS for the base-image/apt downloads.
+    echo "🛠️  Rebuilding locally-built images (darkstat, nettools) from scratch..."
+    $DOCKER_COMPOSE --env-file "$ENV_FILE" build --pull --no-cache || {
+        echo "❌ Local image build failed — leaving the running stack untouched." >&2
+        exit 1
+    }
+
     # Stop and snapshot the current containers into standalone fallback
     # images before removing them. A plain `docker rename` isn't enough here:
     # Compose matches existing containers by their project/service *labels*,
