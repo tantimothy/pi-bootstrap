@@ -244,6 +244,8 @@ apply_update() {
             echo "🛠️  Rebuilding $name (this does not affect the currently running container)..."
             $DOCKER_COMPOSE build --no-cache "$service"
         fi
+        echo "📸 Keeping the current image of $name for ROLLBACK..."
+        DEPLOY_COMPOSE_CMD="$DOCKER_COMPOSE" snapshot_for_rollback "$DOCKER" "$(basename "$dir")" "$service"
         echo "🔄 Recreating $name..."
         $DOCKER_COMPOSE up -d --no-deps --force-recreate "$service"
     )
