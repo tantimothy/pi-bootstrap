@@ -145,11 +145,11 @@ _selflog_stop() {
 # CLEAN/REBUILD replace running containers. Right before that happens — and
 # only after the new images built successfully — the image each container is
 # running is tagged pi-bootstrap-rollback/<env>-<service>:previous. Tagging is
-# instant and copies nothing (unlike `docker commit`), but the tag keeps that
-# old image from being swept by the post-deploy `image prune -f`, so each
-# environment holds one extra generation of its images on disk until the next
-# CLEAN replaces the tag. Volumes/bind mounts are NOT snapshotted: a rollback
-# restores code, not data.
+# instant and copies nothing (unlike `docker commit`). Once the new containers
+# are up and settled (finish_rollback_snapshots) the tags are removed again so
+# the old images are pruned and cost no disk; they only persist when the
+# relaunch fails or doesn't settle, which is exactly when ROLLBACK is wanted.
+# Volumes/bind mounts are NOT snapshotted: a rollback restores code, not data.
 # ---------------------------------------------------------------------------
 _ROLLBACK_REPO_PREFIX="pi-bootstrap-rollback"
 
@@ -171,6 +171,46 @@ snapshot_for_rollback() {
             echo "   📸 $svc: current image kept as $ref"
         fi
     done < <($docker_cmd compose ps -aq 2>/dev/null)
+}
+
+# finish_rollback_snapshots <docker_cmd> <env_name> <up_rc> — cwd must be the
+# env dir. Called right after `compose up -d` replaced the containers. Waits
+# (up to ROLLBACK_SETTLE_SECS, default 90) for every container to be running
+# and not unhealthy; if they settle, the snapshot tags are removed so the old
+# images can be pruned and cost no disk. If `up` failed or something doesn't
+# settle, the snapshots are kept and ROLLBACK stays available.
+finish_rollback_snapshots() {
+    local docker_cmd="$1" env_name="$2" up_rc="$3" waited=0 limit="${ROLLBACK_SETTLE_SECS:-90}"
+    local cid state ok svc ref bad
+    if [ "$up_rc" -ne 0 ]; then
+        echo "⚠️  Relaunch failed — previous images kept. Use ROLLBACK to restore them."
+        return 0
+    fi
+    while :; do
+        ok=true; bad=""
+        while IFS= read -r cid; do
+            [ -n "$cid" ] || continue
+            state=$($docker_cmd inspect "$cid" --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}' 2>/dev/null)
+            case "$state" in
+                running\|\|*|running\|healthy\|*) ;;
+                exited\|*\|0) ;;                     # one-shot init container that finished cleanly
+                *) ok=false; bad="$($docker_cmd inspect "$cid" --format '{{.Name}}' 2>/dev/null) ($state)" ;;
+            esac
+        done < <($docker_cmd compose ps -aq 2>/dev/null)
+        [ "$ok" = true ] && break
+        [ "$waited" -ge "$limit" ] && break
+        sleep 3; waited=$((waited + 3))
+    done
+    if [ "$ok" != true ]; then
+        echo "⚠️  New containers didn't settle within ${limit}s (${bad# }) — previous images kept. Use ROLLBACK to restore them."
+        return 0
+    fi
+    while IFS= read -r svc; do
+        [ -n "$svc" ] || continue
+        ref=$(_rollback_ref "$env_name" "$svc")
+        $docker_cmd rmi "$ref" >/dev/null 2>&1 || true
+    done < <($docker_cmd compose config --services 2>/dev/null)
+    echo "🧹 New containers are up — previous images released (no ROLLBACK for this deploy)."
 }
 
 # has_rollback_snapshot <docker_cmd> <env_name> — 0 if any snapshot exists.
@@ -287,6 +327,7 @@ _deploy_environment_body() {
                     $docker_cmd compose down 2>/dev/null || true
                     $docker_cmd compose up -d
                     rc=$?
+                    finish_rollback_snapshots "$docker_cmd" "$env_name" "$rc"
                     # --no-cache retags over the previous image, leaving
                     # it dangling. -f only removes untagged images,
                     # never anything still referenced by a container.
@@ -315,6 +356,7 @@ _deploy_environment_body() {
                     $docker_cmd compose down 2>/dev/null || true
                     $docker_cmd compose up -d
                     rc=$?
+                    finish_rollback_snapshots "$docker_cmd" "$env_name" "$rc"
                     $docker_cmd image prune -f >/dev/null 2>&1 || true
                     return $rc
                 else
@@ -412,7 +454,7 @@ _deploy_environment_body() {
         return 1
     fi
 }
-export -f _deploy_environment_body _rollback_ref snapshot_for_rollback has_rollback_snapshot rollback_environment
+export -f _deploy_environment_body _rollback_ref snapshot_for_rollback finish_rollback_snapshots has_rollback_snapshot rollback_environment
 
 deploy_environment() {
     local env_dir="$1" policy="$2" docker_cmd="${3:-docker}"
