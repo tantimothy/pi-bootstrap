@@ -199,11 +199,45 @@ Restoring works the same whether it's the same Pi or a brand new machine — clo
 
 ## 🪵 Docker Log Cap & SD-Card Wear
 
-Docker's default `json-file` log driver never rotates, so many chatty containers can fill a Pi's drive and keep writing to its SD card. On Linux, `deploy.sh` offers (once, with a yes/no prompt) to merge `"log-driver": "json-file"` and `"log-opts": {"max-size": "10m", "max-file": "3"}` into `/etc/docker/daemon.json` — at most ~30 MB per container. Existing keys in `daemon.json` are never overwritten (it is backed up first), and declining is remembered (`~/.pi-bootstrap/docker-log-cap-declined`).
+Docker's default `json-file` log driver never rotates, so many chatty containers can fill a Pi's drive and keep writing to its SD card. On Linux, `deploy.sh` offers (once, with a yes/no prompt) to merge `"log-driver": "json-file"` and `"log-opts": {"max-size": "10m", "max-file": "3"}` into `/etc/docker/daemon.json` — at most ~30 MB per container under the defaults. Existing keys are preserved, including custom logging drivers and explicitly configured log sizes; an existing `max-file` takes precedence over the proposed default. Declining is remembered (`~/.pi-bootstrap/docker-log-cap-declined`).
 
-- Tune via `DOCKER_LOG_MAX_SIZE` / `DOCKER_LOG_MAX_FILE` in a root `.env` (see `.env.example`); `DOCKER_LOG_MAX_SIZE=off` disables it.
-- Applying it restarts Docker (and so every container). It only affects containers created afterwards — run **CLEAN** on an environment to recreate its containers under the new cap.
+- Tune via `DOCKER_LOG_MAX_SIZE` / `DOCKER_LOG_MAX_FILE` in a root `.env` (see `.env.example`); use a positive size (e.g. `10m`) and positive integer file count. `DOCKER_LOG_MAX_SIZE=off` disables it.
+- Before applying, the script checks the JSON and effective logging options, verifies the local Docker service is reachable, stages the merged file and validates it with `dockerd --validate --config-file`. If validation fails (including on an engine too old to support `--validate`), no live configuration is changed and no restart is attempted.
+- Applying requires a Docker restart and can interrupt every container. A timestamped, uniquely named backup of an existing configuration is retained alongside `daemon.json`. Success is reported only after the restart succeeds and the local daemon answers a readiness check (up to 30 attempts, with a 5-second timeout per Docker API call).
+- If the restart fails or readiness checks are exhausted, the script restores the exact previous configuration (or removes the new file if none previously existed), then attempts to restart and verify Docker with the prior settings. If recovery succeeds, deployment can continue without the cap; if restoration or recovery fails, deployment stops and prints an error. Backups are retained for manual recovery. Configuration validation does not guarantee runtime compatibility with all systemd command-line flags or container workloads, so apply changes only during a planned maintenance window.
+- The cap only affects containers created afterwards — run **CLEAN** on an environment during a maintenance window to recreate its containers under the new cap.
 - Further SD-wear reductions are left to you: run Docker's data root from an SSD, `log2ram` for `/var/log`, and `SystemMaxUse=100M` in `/etc/systemd/journald.conf.d/` to cap the journal.
+
+### Safe Raspberry Pi verification (no service restarts)
+
+From a checkout containing the patch, run these checks as your normal user, **not** with `sudo`. The regression test requires `jq` and runs entirely against temporary files and simulated privileged commands; it does not touch `/etc/docker`, start Docker or restart any services.
+
+```bash
+bash -n lib/docker-host-lib.sh
+bash -n deploy.sh
+bash -n tests/test-docker-host-lib.sh
+bash tests/test-docker-host-lib.sh
+```
+
+Expected: `All Docker log cap tests passed (no live services touched).` The test covers validation and write failures, setting preservation, restart failures, readiness exhaustion, rollback with and without a prior file, failed recovery, and deployment exit handling.
+
+Optional read-only checks of the Pi's current Docker configuration and status (no changes to services):
+
+```bash
+# Only validate an existing daemon.json; --validate does not launch the daemon.
+if sudo test -f /etc/docker/daemon.json; then
+    sudo dockerd --validate --config-file /etc/docker/daemon.json
+fi
+# Do not query an inactive daemon (a socket-activated service could start).
+if systemctl is-active --quiet docker; then
+    sudo timeout 5s env -u DOCKER_CONTEXT -u DOCKER_HOST -u DOCKER_TLS_VERIFY \
+        docker --host unix:///var/run/docker.sock info --format '{{.LoggingDriver}}'
+else
+    echo "Docker is not active; skipping the API check."
+fi
+```
+
+If the engine does not recognize `--validate`, stop that check; do not run `dockerd` without it. A successful test run does not imply the cap is installed on the Pi. Do not run `deploy.sh`, invoke `ensure_docker_log_caps`, restart Docker, or run **CLEAN** merely to verify this patch on a live host.
 
 ## 🔍 Checking for Image Updates
 

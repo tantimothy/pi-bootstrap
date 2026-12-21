@@ -369,7 +369,16 @@ _require_yq || exit 1
 
 # One-time host default: cap Docker container logs (Linux only, asks first).
 source "$PROJECT_DIR/lib/docker-host-lib.sh"
-ensure_docker_log_caps "$PROJECT_DIR" || true
+if ensure_docker_log_caps "$PROJECT_DIR"; then
+    :
+else
+    _docker_log_cap_status=$?
+    if [ "$_docker_log_cap_status" -ne 1 ]; then
+        echo "❌ Docker log-cap recovery failed — stopping deployment. Resolve the Docker error above first." >&2
+        exit 1
+    fi
+    echo "⚠️  Docker log cap was not applied; continuing without changing the Docker defaults." >&2
+fi
 
 # --- DIAGNOSTIC BLOCK ---
 if [ ! -d "environments" ]; then
