@@ -52,11 +52,12 @@ fi
 APPLY=false
 [ "${1:-}" = "--apply" ] && APPLY=true
 
-# Every network-touching call below (registry pull, live `apt-get update`
-# inside a container) is bounded. Unbounded, a single stalled registry
-# connection or a container with dead DNS froze the whole scan with no output
-# after the last finished container, and nothing said which one was stuck.
-PULL_TIMEOUT="${CHECK_UPDATES_PULL_TIMEOUT:-300}"
+# Live `apt-get update` inside a container is bounded (a container with dead
+# DNS otherwise stalls the whole scan). Registry pulls are NOT bounded by
+# default — a multi-hundred-MB image on a Pi is legitimately slow — but
+# CHECK_UPDATES_PULL_TIMEOUT=<seconds> opts in. Slowness is made visible by
+# the progress line instead, not cut off.
+PULL_TIMEOUT="${CHECK_UPDATES_PULL_TIMEOUT:-0}"   # 0 = no limit: a big pull on a slow link is legitimate
 EXEC_TIMEOUT="${CHECK_UPDATES_EXEC_TIMEOUT:-120}"
 
 # _with_timeout <seconds> <command...> — exit status 124 on timeout, like
@@ -65,6 +66,7 @@ EXEC_TIMEOUT="${CHECK_UPDATES_EXEC_TIMEOUT:-120}"
 # nothing here can block waiting for input either.
 _with_timeout() {
     local secs="$1"; shift
+    if [ "$secs" = "0" ]; then "$@" </dev/null; return $?; fi
     if command -v timeout >/dev/null 2>&1; then
         timeout "$secs" "$@" </dev/null; return $?
     elif command -v gtimeout >/dev/null 2>&1; then
@@ -214,6 +216,13 @@ apply_update() {
                 return
                 ;;
         esac
+    fi
+
+    if [ "$kind" = "remote" ]; then
+        local ref
+        ref=$($DOCKER inspect "$name" --format '{{.Config.Image}}' 2>/dev/null)
+        echo "⬇️  Pulling $ref (the scan only compared digests)..."
+        $DOCKER pull "$ref" </dev/null || { echo "   ❌ Pull failed — $name left untouched."; return; }
     fi
 
     if [ "$env_kind" = "plaindocker" ]; then
@@ -396,6 +405,8 @@ echo ""
 # though they never prompt; when this loop also used stdin, the first
 # container could consume every remaining `docker ps` row and silently make
 # the scan stop after one result.
+SCAN_INDEX=0
+SCAN_TOTAL=$($DOCKER ps -q 2>/dev/null | wc -l | tr -d ' ')
 while IFS=$'\t' read -r NAME CONTAINER_ID <&3; do
     [ -z "$NAME" ] && continue
 
@@ -421,8 +432,36 @@ while IFS=$'\t' read -r NAME CONTAINER_ID <&3; do
     # Retried: a registry pull dropped mid-layer ("failed to copy: failed to
     # send write: EOF", connection reset) is a network blip, not a verdict on
     # the image, and the layers already fetched make the retry cheap.
+    SCAN_INDEX=$((SCAN_INDEX + 1))
+
+    # Fast path: ask the registry for the image's manifest digest (a few KB)
+    # instead of downloading the image. The running image's RepoDigests lists
+    # the digests it was pulled as; a match means up to date, no pull needed.
+    # A mismatch is reported as an update WITHOUT downloading it (--apply pulls
+    # it). Any failure to get either digest (old buildx, local build, registry
+    # error) falls through to the full pull below, which stays authoritative.
+    _progress "[$SCAN_INDEX/$SCAN_TOTAL] $NAME ($IMAGE_REF): checking registry digest..."
+    REMOTE_DIGEST=$(_with_timeout "$EXEC_TIMEOUT" $DOCKER buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}' 2>/dev/null | head -1)
+    case "$REMOTE_DIGEST" in sha256:*) ;; *) REMOTE_DIGEST="" ;; esac
+    LOCAL_DIGESTS=$($DOCKER inspect "$RUNNING_IMAGE_ID" --format '{{json .RepoDigests}}' 2>/dev/null)
+    if [ -n "$REMOTE_DIGEST" ] && [ -n "$LOCAL_DIGESTS" ] && [ "$LOCAL_DIGESTS" != "[]" ] && [ "$LOCAL_DIGESTS" != "null" ]; then
+        _clear_progress
+        case "$LOCAL_DIGESTS" in
+            *"@$REMOTE_DIGEST"*)
+                echo "✅  $NAME ($IMAGE_REF) — up to date"
+                UP_TO_DATE=$((UP_TO_DATE + 1))
+                ;;
+            *)
+                echo "⬆️   $NAME ($IMAGE_REF) — UPDATE AVAILABLE (newer image in registry; downloaded on --apply)"
+                UPDATES_AVAILABLE+=("$NAME")
+                UPDATE_KINDS+=("remote")
+                ;;
+        esac
+        continue
+    fi
+
     PULL_OK=false
-    _progress "Checking $NAME ($IMAGE_REF): pulling (up to ${PULL_TIMEOUT}s per attempt)..."
+    _progress "[$SCAN_INDEX/$SCAN_TOTAL] $NAME ($IMAGE_REF): pulling (no digest shortcut; may take a while)..."
     for PULL_ATTEMPT in 1 2 3; do
         if PULL_OUTPUT=$(_with_timeout "$PULL_TIMEOUT" $DOCKER pull "$IMAGE_REF" 2>&1); then
             PULL_OK=true
@@ -469,7 +508,7 @@ if [ ${#UPDATES_AVAILABLE[@]} -gt 0 ]; then
         echo "🧹 Cleaning up any now-dangling images from what was just rebuilt/recreated..."
         $DOCKER image prune -f >/dev/null 2>&1 || true
     else
-        echo "Already pulled (or checked live via apt) — nothing further to download."
+        echo "Local builds were checked live via apt; registry images were compared by digest (or already pulled) — --apply downloads what's needed."
         echo "To apply these, either re-run with --apply to recreate just the flagged"
         echo "containers individually, or redeploy the whole environment with CLEAN"
         echo "(FAST won't pick it up on its own if the container is already running):"
