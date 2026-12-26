@@ -37,7 +37,7 @@ table in the same pass.
 | internet-pi | Coded, not run | — | — | |
 | opencode, earendil-pi-agent, aider, hermes, executor, openclaw | Coded, not run | — | — | |
 | herdr-client, collie-client | Coded, not run | — | — | Client-side tools |
-| chat-frontends: Open WebUI | Tested, in use | ✅ | — | Front end for the host's Ollama; used on macOS |
+| chat-frontends: Open WebUI | Coded, not run | ✅ | — | Page still lists it as never run. The maintainer says directly that it was tested and used on macOS before, as the front end for the host's Ollama; not necessarily in use now |
 | chat-frontends: SillyTavern | Coded, not run | ❓ | — | Probably run on the Mac once, not properly tested |
 | chat-frontends: LobeHub, NextChat, AnythingLLM | Coded, not run | — | — | |
 | llm-gateways | Coded, not run | — | — | |
