@@ -62,7 +62,7 @@ Full table with details: [Environments](#️-environments).
 
 ## Status
 
-Actively developed. Docker builds are only verified by running them, so some environments may not yet have been tested end to end on every platform; caveats are noted in each environment's README. Issues and PRs welcome. Licensed under the [MIT License](LICENSE).
+Actively developed. Docker builds are only verified by running them, so some environments may not yet have been tested end to end on every platform; caveats are noted in each environment's README. See [Tested platforms](docs/tested-platforms.md) for which environments have been run on a Mac versus a Pi. Issues and PRs welcome. Licensed under the [MIT License](LICENSE).
 
 ---
 
